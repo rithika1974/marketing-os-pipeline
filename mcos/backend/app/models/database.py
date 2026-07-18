@@ -1,6 +1,7 @@
 from sqlalchemy import create_engine
 from sqlalchemy.orm import declarative_base, sessionmaker
 from sqlalchemy import Column, String, DateTime, Boolean, ForeignKey, Integer, Text, JSON
+from app.models.enums import CampaignStatus
 from sqlalchemy.orm import relationship
 import datetime
 
@@ -57,7 +58,7 @@ class Campaign(Base):
     id = Column(String, primary_key=True, index=True)
     source = Column(String, nullable=False) # 'automatic' or 'event'
     event_id = Column(String, ForeignKey("business_events.id"), nullable=True)
-    status = Column(String, default="generating") # generating, pending_review, approved, rejected, published
+    status = Column(String, default=CampaignStatus.DRAFT.value) # generating, pending_review, approved, rejected, published
     
     # Store the entire assembled CampaignPackage JSON here
     package_data = Column(JSON, nullable=True)

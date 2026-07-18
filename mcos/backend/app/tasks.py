@@ -1,6 +1,8 @@
+from app.publishing.manager import PublishingManager
 import json
 from app.celery_app import celery_app
-from app.models.database import SessionLocal, Campaign as DBCampaign, BusinessEvent as DBEvent
+from app.models.database import SessionLocal, Campaign as DBCampaign, BusinessEvent as DBEvent, ConnectedAccount
+from app.models.enums import CampaignStatus
 from app.ai_engine import (
     CFG,
     KNOWLEDGE_INGESTOR,
@@ -44,7 +46,7 @@ def task_generate_event_campaign(db_campaign_id: str):
 
     event_db = db.query(DBEvent).filter(DBEvent.id == campaign_db.event_id).first()
     if not event_db:
-        campaign_db.status = "failed"
+        campaign_db.status = CampaignStatus.FAILED.value
         db.commit()
         db.close()
         return
@@ -74,11 +76,11 @@ def task_generate_event_campaign(db_campaign_id: str):
 
         from dataclasses import asdict
         campaign_db.package_data = asdict(package)
-        campaign_db.status = "pending_review"
+        campaign_db.status = CampaignStatus.PENDING_APPROVAL.value
         db.commit()
     except Exception as e:
         logger.error(f"Failed generating campaign: {e}")
-        campaign_db.status = "failed"
+        campaign_db.status = CampaignStatus.FAILED.value
         db.commit()
     finally:
         db.close()
@@ -87,26 +89,43 @@ def task_generate_event_campaign(db_campaign_id: str):
 def task_run_scheduler():
     logger.info("Running publisher scheduler check...")
     db = SessionLocal()
+    publishing_manager = PublishingManager()
     try:
-        # For MVP: find approved campaigns that haven't been published
-        approved_campaigns = db.query(DBCampaign).filter(DBCampaign.status == "approved").all()
+        approved_campaigns = db.query(DBCampaign).filter(DBCampaign.status == CampaignStatus.APPROVED.value).all()
         for campaign in approved_campaigns:
-            # Here we would check the package_data for scheduling_suggestions
-            # If the scheduled time is now/past, we publish.
-            # We mock the publishing via OAuth token for MVP:
-            logger.info(f"Publishing campaign {campaign.id} to connected accounts...")
+            if not campaign.package_data:
+                continue
             
-            # Check accounts
+            logger.info(f"Publishing campaign {campaign.id} to connected accounts...")
+            platform_content = campaign.package_data.get('platform_content', {})
+            
             accounts = db.query(ConnectedAccount).all()
             if not accounts:
                 logger.warning(f"No accounts connected. Failing publish for campaign {campaign.id}")
-                campaign.status = "failed"
+                campaign.status = CampaignStatus.FAILED.value
                 continue
                 
-            # If successful:
-            campaign.status = "published"
-            logger.info(f"Campaign {campaign.id} successfully published.")
-            
+            all_success = True
+            for account in accounts:
+                # Only publish if content for that platform exists
+                if not platform_content.get(account.platform):
+                    continue
+                    
+                campaign.status = CampaignStatus.PUBLISHING.value
+                db.commit()
+                
+                result = publishing_manager.publish_campaign(account, campaign.id, platform_content)
+                
+                if not result.success:
+                    logger.error(f"Publishing failed for {account.platform}: {result.message}")
+                    all_success = False
+                    
+            if all_success:
+                campaign.status = CampaignStatus.PUBLISHED.value
+                logger.info(f"Campaign {campaign.id} successfully published to all targets.")
+            else:
+                campaign.status = CampaignStatus.FAILED.value
+                
         db.commit()
     except Exception as e:
         logger.error(f"Scheduler error: {e}")

@@ -1,6 +1,7 @@
 from fastapi import APIRouter, Depends, HTTPException, UploadFile, File
 from sqlalchemy.orm import Session
 from app.models.database import SessionLocal, BusinessEvent, Campaign, KnowledgeDocument, BrandAsset, ConnectedAccount, User
+from app.models.enums import CampaignStatus
 from app.auth import get_current_user, get_db
 from app.tasks import task_ingest_knowledge, task_ingest_brand_asset, task_generate_event_campaign
 import uuid
@@ -31,7 +32,7 @@ def create_event(title: str, description: str, date: str, target_audience: str, 
         id=campaign_id,
         source="event",
         event_id=event_id,
-        status="generating",
+        status=CampaignStatus.DRAFT.value,
         created_by=current_user.id
     )
     db.add(campaign)
@@ -58,7 +59,7 @@ def approve_campaign(campaign_id: str, db: Session = Depends(get_db), current_us
     if not campaign:
         raise HTTPException(status_code=404, detail="Campaign not found")
     
-    campaign.status = "approved"
+    campaign.status = CampaignStatus.APPROVED.value
     db.commit()
     return {"message": "Campaign approved for scheduling"}
 
